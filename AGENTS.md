@@ -4,14 +4,21 @@
 
 ## Purpose
 
-Firmware for an Arduino UNO R4 WiFi with an MFRC522 RFID reader. It reads a card, formats the UID as uppercase hex bytes joined by `:` (e.g. `04:A3:1F:2B`), and POSTs it over Wi-Fi to the mis-backend Laravel API. A push button toggles the yellow LED, which selects one of two modes:
+Firmware for two MFRC522 RFID scanners. Each reads a card, formats the UID as uppercase hex bytes joined by `:` (e.g. `04:A3:1F:2B`), and POSTs it over Wi-Fi to the mis-backend Laravel API in one of two modes:
 
-| Yellow LED | Mode | Request |
+| Mode | Request |
+|---|---|
+| **Attendance** (time-in on first scan of the day, time-out after) | `POST /api/scan`, `Content-Type: application/json`, body `{"rfid":"<UID>"}` |
+| **Card-assignment relay** (UID forwarded to an admin's browser, only while the admin window is open) | `POST /api/rfid/scan`, `Content-Type: application/x-www-form-urlencoded`, body `rfid=<UID>` |
+
+| Device | Sketch | How the mode is chosen |
 |---|---|---|
-| ON | **Attendance** (time-in on first scan of the day, time-out after) | `POST /api/scan`, `Content-Type: application/json`, body `{"rfid":"<UID>"}` |
-| OFF (boot default) | **Card-assignment relay** (UID forwarded to an admin's browser, only while the admin window is open) | `POST /api/rfid/scan`, `Content-Type: application/x-www-form-urlencoded`, body `rfid=<UID>` |
+| Arduino UNO R4 WiFi | `mis/mis.ino` | A push button toggles the yellow LED: ON = Attendance, OFF (boot default) = Card-assignment relay |
+| ESP32-3248S035 resistive touch display | `terminal/terminal.ino` | Boots in Attendance; a 3 s header long-press opens Assign card; Done or 60 s idle returns to Attendance. It parses the `/api/scan` 200 body (`scan` key, mis-42) to show TIME IN / TIME OUT and the student |
 
-Hardware and pin map (`mis/mis.ino`, `README.md`):
+`hardware/` holds the terminal's 3D-printed case (`.scad`, STLs, print notes).
+
+UNO pin map (`mis/mis.ino`, `README.md`):
 
 | Component | Pin |
 |---|---|
@@ -21,26 +28,39 @@ Hardware and pin map (`mis/mis.ino`, `README.md`):
 | Yellow LED (mode) | D3 |
 | Button (to GND, `INPUT_PULLUP`, active LOW) | D4 |
 
+Terminal pin map (`terminal/User_Setup.h`, the single pin header; all provisional, VERIFY on delivery):
+
+| Component | GPIO |
+|---|---|
+| LCD ST7796 (HSPI) MISO / MOSI / SCLK / CS / DC / BL | 12 / 13 / 14 / 15 / 2 / 27 |
+| Touch XPT2046 CS | 33 |
+| RC522 SCK / MOSI / MISO / SS (own SPI bus, RST tied high) | 22 / 21 / 35 / 4 |
+
 ## Ownership
 
 Owner: a.baladon@qstrike.com. Part of the `mis` project — shared plans, rules and wiki live in the workspace and are linked here at `.claude/common/` and `.claude/diagrams/`.
 
 ## Local Contracts
 
-- Stack: C++ / Arduino (UNO R4 WiFi, Renesas core; libraries MFRC522, WiFiS3, SPI) — no pinned version · DB: none (the device stores nothing; mis-backend owns all data)
-- Layer chain (build order): config → hardware-setup → connectivity → input-handling → api-client → main-loop. Layers are sections of the single sketch `mis/mis.ino`; the sketch must stay in its same-named folder.
+- Stack, UNO: C++ / Arduino (UNO R4 WiFi, Renesas core; libraries MFRC522, WiFiS3, SPI) — no pinned version
+- Stack, terminal: C++ / Arduino on ESP32 (esp32 core 2.0.17, FQBN `esp32:esp32:esp32`; TFT_eSPI 2.5.43, MFRC522 1.4.12, ArduinoJson 7.2.1, HTTPClient)
+- DB: none (the devices store nothing; mis-backend owns all data)
+- Layer chain (build order): config → hardware-setup → connectivity → input-handling → api-client → display → main-loop. `mis/` has no `display` layer; its layers are sections of the single sketch `mis/mis.ino`, which must stay in its same-named folder. `terminal/` uses all seven: config = `config.h`, `User_Setup.h`, `arduino_secrets.h(.example)`; hardware-setup and main-loop = `terminal.ino`; connectivity = `connectivity.*`; input-handling = `input.*`; api-client = `api_client.*`; display = `display.*`.
 - Coding rules: `.claude/rules/rules-common.md`, `.claude/rules/rules-firmware.md`. Both are binding.
 - Implementation agent: `rfid-developer`. Auditor: `rfid-auditor`.
 - Plans for this repo: `.claude/common/plans/active/<slug>/plan-rfid.md`
-- **Frozen contract**: the two endpoints, their content types, the `rfid` field name and the UID format do not change unless mis-backend changes in the same ticket. The encodings are deliberately not unified. No auth header, no `Accept` header (the backend forces JSON). Every request has a 5 s bounded wait and always calls `client.stop()`.
-- **Secrets**: Wi-Fi SSID/password and server host/port live in gitignored `mis/arduino_secrets.h`; `mis/arduino_secrets.h.example` lists every key with placeholders. Never put secrets or IPs in `mis.ino`, never log them.
+- **Frozen contract**: the two endpoints, their content types, the `rfid` field name and the UID format do not change unless mis-backend changes in the same ticket. The encodings are deliberately not unified. No auth header, no `Accept` header (the backend forces JSON). Every request has a 5 s bounded wait and always closes the socket (`client.stop()` / `http.end()`). The UNO does not parse replies; the terminal parses the `/api/scan` 200 body (`scan` key, mis-42).
+- **Secrets**: Wi-Fi SSID/password and server host/port live in gitignored `mis/arduino_secrets.h` and `terminal/arduino_secrets.h`; each `.example` lists every key with placeholders. Never put secrets or IPs in a sketch, never log them.
+- **TFT_eSPI**: the terminal's panel and touch pins come from `terminal/User_Setup.h`, which must be copied over the library's `User_Setup.h`; `terminal/config.h` refuses to compile otherwise.
 - **SMS is being removed**: SIM900A / SoftwareSerial / `sendSMS()` code is retired; parent notification becomes a backend push to mis-mobile. Do not add on-device notification code.
 - **Logging**: all Serial output goes through `LOG_*` macros that compile to nothing when `DEBUG_SERIAL` is `0`. No bare `Serial.print*`; no logging inside inner byte/wait loops.
 
 ## Work Guidance
 
-- Run: no CLI — open `mis/mis.ino` in the Arduino IDE, board "Arduino UNO R4 WiFi", Upload, then Serial Monitor @ 9600 · Test: none (manual on hardware) · Lint: none
-- Optional CLI build if `arduino-cli` is installed: `arduino-cli compile --fqbn arduino:renesas_uno:unor4wifi mis`
+- Run, UNO: open `mis/mis.ino` in the Arduino IDE, board "Arduino UNO R4 WiFi", Upload, then Serial Monitor @ 9600 · Test: none (manual on hardware) · Lint: none
+- Optional CLI build, UNO: `arduino-cli compile --fqbn arduino:renesas_uno:unor4wifi mis`
+- Run, terminal: open `terminal/terminal.ino`, board "ESP32 Dev Module" (core 2.0.17), Upload, Serial Monitor @ 115200. CLI build: `arduino-cli compile --fqbn esp32:esp32:esp32 terminal` (and with `--build-property "compiler.cpp.extra_flags=-DDEBUG_SERIAL=0"`).
+- Terminal `loop()` order: `maintainWiFi()` → status bar → touch gesture → assign/result timeouts → card read (early return if none) → cooldown check → post → `releaseCard()`.
 - Ports: none of its own; calls mis-backend on port 8000 (plain HTTP on the LAN)
 - New hardware/feature: constants in config, init in `setup()`, logic in a named function called from `loop()` (pattern: `checkWiFi()`). Update the README wiring table when pins change.
 - `loop()` order: `checkWiFi()` → button edge → card read (early return if none) → mode branch → `rfid.PICC_HaltA()`.
@@ -48,11 +68,12 @@ Owner: a.baladon@qstrike.com. Part of the `mis` project — shared plans, rules 
 ## Verification
 
 - Manual (no automated tests): Arduino IDE **Verify** for UNO R4 WiFi passes with `DEBUG_SERIAL` 1 and 0; **Upload**; with Serial Monitor @ 9600 open, scan a card in **both** modes (yellow ON → `/api/scan`, yellow OFF → `/api/rfid/scan`) and check the logged status lines and LED states (red/green Wi-Fi, yellow mode). Record what was checked in the PR/commit.
+- Terminal: both compile commands above pass (`DEBUG_SERIAL` 1 and 0); `mis/mis.ino` is unchanged. After the board arrives, bench-check Attendance and Assign card on the device (screens, 3 s header long-press, Done, 60 s idle, Wi-Fi drop) with Serial Monitor @ 115200.
 - `rfid-auditor` passes on staged changes before commit
 
 ## Child DOX Index
 
-None yet. The sketch folder `mis/` is the only code boundary.
+None. The sketch folders `mis/` and `terminal/` are code boundaries covered by this file; `hardware/` holds the case files and print notes.
 
 ---
 
